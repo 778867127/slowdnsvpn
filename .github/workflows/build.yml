@@ -27,9 +27,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
           chmod +x gradlew || true
           if [ -f "./gradlew" ]; then
-            ./gradlew assembleDebug --refresh-dependencies --console=plain
+            ./gradlew assembleDebug --console=plain
           else
-            gradle assembleDebug --refresh-dependencies --console=plain
+            gradle assembleDebug --console=plain
           fi
 
       - name: Upload APK artifact
