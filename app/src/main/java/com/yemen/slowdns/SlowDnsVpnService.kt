@@ -82,7 +82,7 @@ class SlowDnsVpnService : VpnService() {
               udp: udp
             misc:
               task-stack-size: 81920
-              tcp-buffer-size: 65536
+              tcp-buffer-size: 131072
               connect-timeout: 10
               read-write-timeout: 60
             """.trimIndent()
