@@ -9,10 +9,10 @@ class SlowDnsVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var dnsttProcess: Process? = null
+    private var tun2socksProcess: Process? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        if (action == "STOP") {
+        if (intent?.action == "STOP") {
             stopVpn()
             return START_NOT_STICKY
         }
@@ -27,20 +27,23 @@ class SlowDnsVpnService : VpnService() {
     }
 
     private fun startSlowDnsTunnel(dnsIp: String, domain: String, pubKey: String, splitApps: Boolean) {
+        stopProcessesOnly()
+
         val nativeDir = applicationInfo.nativeLibraryDir
         val dnsttBin = File(nativeDir, "libdnstt.so").absolutePath
+        val tun2socksBin = File(nativeDir, "libhev-socks5-tunnel.so").absolutePath
 
-        // 1. تشغيل عميل dnstt محلياً على منفذ 127.0.0.1:7000
-        val cmd = listOf(
+        // 1. تشغيل عميل dnstt محلياً على 127.0.0.1:7000
+        val dnsttCmd = listOf(
             dnsttBin,
             "-udp", "$dnsIp:53",
             "-pubkey", pubKey,
             domain,
             "127.0.0.1:7000"
         )
-        dnsttProcess = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        dnsttProcess = ProcessBuilder(dnsttCmd).redirectErrorStream(true).start()
 
-        // 2. إنشاء واجهة VPN ومنع حلقة التوجيه
+        // 2. إنشاء واجهة VpnService ومنع DNS Loop
         val builder = Builder()
             .setSession("SlowDNS Tunnel")
             .setMtu(1280)
@@ -48,10 +51,8 @@ class SlowDnsVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
 
-        // استثناء التطبيق نفسه لمنع DNS Loop
         builder.addDisallowedApplication(packageName)
 
-        // التوجيه الانتقائي للتطبيقات المحددة
         if (splitApps) {
             val targetApps = listOf(
                 "com.instagram.android",
@@ -66,15 +67,48 @@ class SlowDnsVpnService : VpnService() {
             }
         }
 
-        vpnInterface = builder.establish()
-        // هنا يتم تمرير vpnInterface.fd إلى محرك tun2socks المتصل بمنفذ 127.0.0.1:7000 (أو نفق SSH المحلي)
+        val pfd = builder.establish() ?: return
+        vpnInterface = pfd
+
+        // 3. إنشاء ملف إعدادات hev-socks5-tunnel وربطه بـ fd والمنفذ المحلي
+        val cfgFile = File(filesDir, "tun2socks.yml")
+        cfgFile.writeText(
+            """
+            tunnel:
+              mtu: 1280
+            socks5:
+              address: 127.0.0.1
+              port: 7000
+              udp: udp
+            misc:
+              task-stack-size: 81920
+              tcp-buffer-size: 65536
+              connect-timeout: 10
+              read-write-timeout: 60
+            """.trimIndent()
+        )
+
+        val tunCmd = listOf(
+            tun2socksBin,
+            "--config", cfgFile.absolutePath,
+            "--tun-fd", pfd.fd.toString()
+        )
+        tun2socksProcess = ProcessBuilder(tunCmd).redirectErrorStream(true).start()
+    }
+
+    private fun stopProcessesOnly() {
+        tun2socksProcess?.destroyForcibly()
+        tun2socksProcess = null
+        dnsttProcess?.destroyForcibly()
+        dnsttProcess = null
+        try {
+            vpnInterface?.close()
+        } catch (_: Exception) { }
+        vpnInterface = null
     }
 
     private fun stopVpn() {
-        dnsttProcess?.destroy()
-        dnsttProcess = null
-        vpnInterface?.close()
-        vpnInterface = null
+        stopProcessesOnly()
         stopSelf()
     }
 
